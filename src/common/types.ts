@@ -23,6 +23,8 @@ export type WaveformMode = 'big-waveform' | 'waveform';
 
 export type EnableImportChapters = 'always' | 'never' | 'ask'
 
+export type CutMode = 'lossless' | 'smartcut' | 'reencode';
+
 export interface Config {
   version: number,
   lastAppVersion: string,
@@ -33,7 +35,7 @@ export interface Config {
   autoMerge: boolean,
   autoDeleteMergedSegments: boolean,
   segmentsToChaptersOnly: boolean,
-  enableSmartCut: boolean,
+  cutMode: CutMode,
   timecodeFormat: TimecodeFormat,
   invertCutSegments: boolean,
   autoExportExtraStreams: boolean,

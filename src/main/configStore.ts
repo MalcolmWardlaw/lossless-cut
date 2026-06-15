@@ -105,7 +105,7 @@ const defaults: Config = {
   autoMerge: false,
   autoDeleteMergedSegments: true,
   segmentsToChaptersOnly: false,
-  enableSmartCut: false,
+  cutMode: 'lossless',
   timecodeFormat: 'timecodeWithDecimalFraction',
   invertCutSegments: false,
   autoExportExtraStreams: true,
@@ -261,6 +261,13 @@ export async function init({ customConfigDir }: { customConfigDir: string | unde
   if (cleanupChoices != null && cleanupChoices.closeFile == null) {
     logger.info('Migrating cleanupChoices.closeFile');
     set('cleanupChoices', { ...cleanupChoices, closeFile: true });
+  }
+
+  const enableSmartCut = store.get('enableSmartCut'); // todo remove after a while
+  if (enableSmartCut != null) {
+    logger.info('Migrating enableSmartCut to cutMode');
+    store.delete('enableSmartCut');
+    if (enableSmartCut === true && store.get('cutMode') == null) set('cutMode', 'smartcut');
   }
 
   const customOutDir = store.get('customOutDir'); // todo remove after a while

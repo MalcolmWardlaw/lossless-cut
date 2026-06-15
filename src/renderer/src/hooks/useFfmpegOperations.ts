@@ -79,13 +79,18 @@ export async function maybeMkDeepOutDir({ outputDir, fileOutPath }: { outputDir:
 }
 
 
-function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, treatOutputFileModifiedTimeAsStart, isEncoding, lossyMode, enableOverwriteOutput, outputPlaybackRate, cutFromAdjustmentFrames, cutToAdjustmentFrames, appendLastCommandsLog, encCustomBitrate, appendFfmpegCommandLog, ffmpegHwaccel }: {
+// Fixed encoder options for the "Re-encode (frame-accurate)" cut mode (hardcoded for now, like html5ify presets)
+const reencodeVideoArgs = (outputIndex: number) => [`-c:${outputIndex}`, 'libx264', `-crf:${outputIndex}`, '18', `-preset:${outputIndex}`, 'slow', `-pix_fmt:${outputIndex}`, 'yuv420p'];
+const reencodeAudioArgs = (outputIndex: number) => [`-c:${outputIndex}`, 'aac', `-b:${outputIndex}`, '192k'];
+
+function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, treatOutputFileModifiedTimeAsStart, isEncoding, lossyMode, needReencode, enableOverwriteOutput, outputPlaybackRate, cutFromAdjustmentFrames, cutToAdjustmentFrames, appendLastCommandsLog, encCustomBitrate, appendFfmpegCommandLog, ffmpegHwaccel }: {
   filePath: string | undefined,
   treatInputFileModifiedTimeAsStart: boolean,
   treatOutputFileModifiedTimeAsStart: boolean | null | undefined,
   enableOverwriteOutput: boolean,
   isEncoding: boolean,
   lossyMode: LossyMode | undefined,
+  needReencode: boolean,
   outputPlaybackRate: number,
   cutFromAdjustmentFrames: number,
   cutToAdjustmentFrames: number,
@@ -545,6 +550,53 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     await runFfmpeg(ffmpegArgs);
   }, [appendFfmpegCommandLog, filePath]);
 
+  // "Re-encode (frame-accurate)" cut mode: encode the whole segment with fixed encoder options.
+  // Unlike cutEncodeSmartPart, the output never needs to concat with a losslessly cut part,
+  // so we don't have to match the source codec, bitrate, timebase or B-frames.
+  const cutEncodeFullSegment = useCallback(async ({ cutFrom, cutTo, outPath, outFormat, allFilesMeta, copyFileStreams, videoStreamIndex, ffmpegExperimental, onProgress }: {
+    cutFrom: number,
+    cutTo: number,
+    outPath: string,
+    outFormat: string,
+    allFilesMeta: AllFilesMeta,
+    copyFileStreams: CopyfileStreams,
+    videoStreamIndex: number,
+    ffmpegExperimental: boolean,
+    onProgress: (p: number) => void,
+  }) => {
+    invariant(filePath != null);
+
+    const mapStreamsArgs = getMapStreamsArgs({
+      allFilesMeta,
+      copyFileStreams,
+      outFormat,
+      getVideoArgs: ({ streamIndex, outputIndex }) => (streamIndex === videoStreamIndex ? reencodeVideoArgs(outputIndex) : undefined),
+      getAudioArgs: ({ outputIndex }) => reencodeAudioArgs(outputIndex),
+    });
+
+    const cutDuration = cutTo - cutFrom;
+
+    const ffmpegArgs = [
+      '-hide_banner',
+
+      '-ss', formatFfmpegNumber(cutFrom), // if we don't -ss before -i, seeking will be slow for long files, see https://github.com/mifi/lossless-cut/issues/126#issuecomment-1135451043
+      '-i', filePath,
+      '-ss', '0',
+      '-t', formatFfmpegNumber(cutDuration),
+
+      ...mapStreamsArgs,
+
+      '-ignore_unknown',
+
+      ...getExperimentalArgs(ffmpegExperimental),
+
+      '-f', outFormat, '-y', outPath,
+    ];
+
+    appendFfmpegCommandLog(ffmpegArgs);
+    await runFfmpegWithProgress({ ffmpegArgs, duration: cutDuration, onProgress });
+  }, [appendFfmpegCommandLog, filePath]);
+
   const cutMultiple = useCallback(async ({
     outputDir, customOutDir, segments: segmentsIn, cutFileNames, fileDuration, rotation, detectedFps, onProgress: onTotalProgress, keyframeCut, copyFileStreams, allFilesMeta, outFormat, shortestFlag, ffmpegExperimental, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, paramsByFile, chapters,
   }: {
@@ -609,15 +661,32 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
         return { path: finalOutPath, created: true };
       }
 
-      // we are probably encoding (`isEncoding`: true, smart cut or lossy mode)
+      // we are probably encoding (`isEncoding`: true, smart cut, re-encode or lossy mode)
 
-      // smart cut only supports cutting main file (no externally added files)
+      // encoding only supports cutting main file (no externally added files)
       const { streams } = allFilesMeta[filePath]!;
       const streamsToCopyFromMainFile = copyFileStreams.find(({ path }) => path === filePath)!.streamIds
         .flatMap((streamId) => {
           const match = streams.find((stream) => stream.index === streamId);
           return match ? [match] : [];
         });
+
+      if (needReencode) {
+        // Re-encode the whole segment with fixed encoder options - no keyframe analysis or source codec params needed
+        const reencodeVideoStream = streamsToCopyFromMainFile.find((stream) => stream.codec_type === 'video');
+        if (reencodeVideoStream == null) throw new UserFacingError(i18n.t('Re-encode mode requires a video stream'));
+        invariant(outFormat != null);
+
+        const reencodeCopyFileStreams = [{
+          path: filePath,
+          // like smart cut, we only cut *one* video stream, and *all* other non-video streams (main file only)
+          streamIds: streamsToCopyFromMainFile.filter((stream) => stream.index === reencodeVideoStream.index || stream.codec_type !== 'video').map((stream) => stream.index),
+        }];
+
+        console.log('Re-encode mode: cutting/encoding the whole segment', { desiredCutFrom, cutTo });
+        await cutEncodeFullSegment({ cutFrom: desiredCutFrom, cutTo, outPath: finalOutPath, outFormat, allFilesMeta, copyFileStreams: reencodeCopyFileStreams, videoStreamIndex: reencodeVideoStream.index, ffmpegExperimental, onProgress: (progress) => onSingleProgress(i, progress) });
+        return { path: finalOutPath, created: true };
+      }
 
       const sourceCodecParams = await getCodecParams({ path: filePath, fileDuration, streams: streamsToCopyFromMainFile });
       const { videoStream, videoTimebase } = sourceCodecParams;
@@ -710,7 +779,7 @@ function useFfmpegOperations({ filePath, treatInputFileModifiedTimeAsStart, trea
     } finally {
       if (chaptersPath) await tryDeleteFiles([chaptersPath]);
     }
-  }, [shouldSkipExistingFile, isEncoding, filePath, lossyMode, losslessCutSingle, cutEncodeSmartPart, encCustomBitrate, concatFiles]);
+  }, [shouldSkipExistingFile, isEncoding, filePath, needReencode, lossyMode, losslessCutSingle, cutEncodeFullSegment, cutEncodeSmartPart, encCustomBitrate, concatFiles]);
 
   const concatCutSegments = useCallback(async ({ customOutDir, outFormat, segmentPaths, ffmpegExperimental, onProgress, preserveMovData, movFastStart, chapterNames, preserveMetadataOnMerge, mergedOutFilePath }: {
     customOutDir: string | undefined,

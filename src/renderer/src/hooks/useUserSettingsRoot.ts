@@ -145,8 +145,8 @@ export default function useUserSettingsRoot() {
   useEffect(() => safeSetConfig({ segmentsToChaptersOnly }), [segmentsToChaptersOnly]);
   const [keyBindings, setKeyBindings] = useState(safeGetConfigInitial('keyBindings'));
   useEffect(() => safeSetConfig({ keyBindings }), [keyBindings]);
-  const [enableSmartCut, setEnableSmartCut] = useState(safeGetConfigInitial('enableSmartCut'));
-  useEffect(() => safeSetConfig({ enableSmartCut }), [enableSmartCut]);
+  const [cutMode, setCutMode] = useState(safeGetConfigInitial('cutMode'));
+  useEffect(() => safeSetConfig({ cutMode }), [cutMode]);
   const [customFfPath, setCustomFfPath] = useState(safeGetConfigInitial('customFfPath'));
   useEffect(() => safeSetConfig({ customFfPath }), [customFfPath]);
   const [storeProjectInWorkingDir, setStoreProjectInWorkingDir] = useState(safeGetConfigInitial('storeProjectInWorkingDir'));
@@ -290,7 +290,7 @@ export default function useUserSettingsRoot() {
     enableAutoHtml5ify,
     segmentsToChaptersOnly,
     keyBindings,
-    enableSmartCut,
+    cutMode,
     customFfPath,
     storeProjectInWorkingDir,
     enableOverwriteOutput,
@@ -372,7 +372,7 @@ export default function useUserSettingsRoot() {
     setSegmentsToChaptersOnly,
     setKeyBindings,
     resetKeyBindings,
-    setEnableSmartCut,
+    setCutMode,
     setCustomFfPath,
     setStoreProjectInWorkingDir,
     setEnableOverwriteOutput,
